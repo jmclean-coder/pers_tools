@@ -9,7 +9,7 @@ Setup:
   5. Install dependencies:
        pip install google-api-python-client google-auth-oauthlib
 
-Usage:
+Commands:
   Dry run (preview only, no deletions):
     python delete_empty_folders.py
 
@@ -38,13 +38,24 @@ SCOPES = ["https://www.googleapis.com/auth/drive"]
 CREDENTIALS_FILE = "credentials.json"
 TOKEN_FILE = "token.json"
 
+# ─────────────────────────────────────────────
+# Helpers
+# ─────────────────────────────────────────────
+
 def fmt_duration(seconds):
     """Format a duration in seconds as HH:MM:SS."""
     seconds = int(seconds)
-    h = seconds // 3600
-    m = (seconds % 3600) // 60
-    s = seconds % 60
+    h, rem  = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
     return f"{h:02d}:{m:02d}:{s:02d}"
+
+def fmt_bytes(num_bytes):
+    """Format a byte count as human-readable (KB, MB, GB, etc)."""
+    for unit in ["B", "KB", "MB", "GB", "TB"]:
+        if num_bytes < 1024:
+            return f"{num_bytes:.2f} {unit}"
+        num_bytes /= 1024
+    return f"{num_bytes:.2f} PB"
 
 def authenticate():
     """Authenticate and return a (Google Drive service object, my_email) tuple."""
@@ -69,7 +80,7 @@ def authenticate():
     service = build("drive", "v3", credentials=creds)
 
     # Get the authenticated user's email for ownership checks
-    about = service.about().get(fields="user(emailAddress)").execute()
+    about = service.about().get(fields="user").execute()
     my_email = about["user"]["emailAddress"]
     print(f"Authenticated as: {my_email}\n")
 
@@ -88,7 +99,7 @@ def get_all_folders(service, my_email):
     while True:
         response = service.files().list(
             q="mimeType='application/vnd.google-apps.folder' and trashed=false",
-            fields="nextPageToken, files(id, name, parents)",
+            fields="nextPageToken, files(id, name, owners)",
             pageSize=1000,
             pageToken=page_token,
         ).execute()
