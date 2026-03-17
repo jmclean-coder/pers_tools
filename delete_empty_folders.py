@@ -23,20 +23,29 @@ Usage:
 import argparse
 import os
 import sys
+import time
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+from pyparsing import empty
 
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 CREDENTIALS_FILE = "credentials.json"
 TOKEN_FILE = "token.json"
 
+def fmt_duration(seconds):
+    """Format a duration in seconds as HH:MM:SS."""
+    seconds = int(seconds)
+    h = seconds // 3600
+    m = (seconds % 3600) // 60
+    s = seconds % 60
+    return f"{h:02d}:{m:02d}:{s:02d}"
 
 def authenticate():
-    """Authenticate and return a Google Drive service object."""
+    """Authenticate and return a (Google Drive service object, my_email) tuple."""
     creds = None
 
     if os.path.exists(TOKEN_FILE):
@@ -55,15 +64,25 @@ def authenticate():
         with open(TOKEN_FILE, "w") as token:
             token.write(creds.to_json())
 
-    return build("drive", "v3", credentials=creds)
+    service = build("drive", "v3", credentials=creds)
+
+    # Get the authenticated user's email for ownership checks
+    about = service.about().get(fields="user(emailAddress)").execute()
+    my_email = about["user"]["emailAddress"]
+    print(f"Authenticated as: {my_email}\n")
+
+    return service, my_email
 
 
-def get_all_folders(service):
-    """Return a list of all non-trashed folders in Drive."""
+def get_all_folders(service, my_email):
+    """
+    Fetch all non-trashed folders and split into owned vs shared.
+    Returns (owned_folders, skipped_count).
+    """
+    print("Fetching all folders...")
     folders = []
     page_token = None
 
-    print("Fetching all folders...")
     while True:
         response = service.files().list(
             q="mimeType='application/vnd.google-apps.folder' and trashed=false",
@@ -76,9 +95,19 @@ def get_all_folders(service):
         page_token = response.get("nextPageToken")
         if not page_token:
             break
+    owned = []
+    skipped_count = 0
+    for folder in folders:
+        owners = [o.get("emailAddress", "") for o in folder.get("owners", [])]
+        if my_email in owners:
+            owned.append(folder)
+        else:
+            skipped_count += 1
 
-    print(f"Found {len(folders)} total folders.\n")
-    return folders
+    print(f"  Total folders found:     {len(folders)}")
+    print(f"  Owned by you:            {len(owned)}")
+    print(f"  Shared/not owned (skipped): {skipped_count}")
+    return owned, skipped_count
 
 
 def is_empty(service, folder_id):
@@ -92,52 +121,76 @@ def is_empty(service, folder_id):
 
 
 def find_empty_folders(service, folders):
-    """Return a list of empty folder dicts."""
-    print("Checking each folder for contents...")
+    """Check each owned folder for children. Return empty ones."""
+    print(f"\nChecking {len(folders)} owned folders for contents...")
     empty = []
+    total = len(folders)
+
     for i, folder in enumerate(folders, 1):
-        print(f"  [{i}/{len(folders)}] Checking: {folder['name']}", end="\r")
+        print(f"  [{i}/{total}] {folder['name'][:65]:<65}", end="\r")
         if is_empty(service, folder["id"]):
             empty.append(folder)
     print()  # newline after progress line
+    print(f"  Empty owned folders found: {len(empty)}")
     return empty
 
-
 def delete_folders(service, folders, dry_run=True):
-    """Delete (or preview) a list of folders."""
+    """Delete (or preview) a list of empty owned folders."""
     if not folders:
-        print("No empty folders found.")
-        return
+        print("\nNothing to delete.")
+        return 0, 0
 
-    label = "DRY RUN - Would delete" if dry_run else "Deleting"
-    print(f"\n{label} {len(folders)} empty folder(s):\n")
+    if dry_run:
+        print(f"\n[DRY RUN] {len(folders)} folder(s) would be deleted:\n")
+        for folder in folders:
+            print(f"  [DRY RUN] {folder['name']}  (id: {folder['id']})")
+        print(f"\nRun with --delete to actually remove them.")
+        return 0, 0
 
+    print(f"\nDeleting {len(folders)} empty folder(s):\n")
     deleted_count = 0
     error_count = 0
+    error_list = []
 
     for folder in folders:
         name = folder["name"]
         fid = folder["id"]
-        if dry_run:
-            print(f"  [DRY RUN] {name}  (id: {fid})")
-        else:
-            try:
-                service.files().delete(fileId=fid).execute()
-                print(f"  [DELETED] {name}  (id: {fid})")
-                deleted_count += 1
-            except HttpError as e:
-                print(f"  [ERROR]   {name}  (id: {fid}) — {e}")
-                error_count += 1
+        try:
+            service.files().delete(fileId=fid).execute()
+            print(f"  [DELETED] {name}  (id: {fid})")
+            deleted_count += 1
+        except HttpError as e:
+            print(f"  [ERROR]   {name}  (id: {fid}) — {e}")
+            error_count += 1
+            error_list.append((name, fid, str(e)))
 
-    print()
+    if error_list:
+        print("\nError details:")
+        for name, fid, msg in error_list:
+            print(f"  - {name} ({fid}): {msg}")
+
+    return deleted_count, error_count
+
+def print_summary(timings, total_elapsed, skipped_shared, total_deleted, total_errors, dry_run):
+    """Print a formatted timing and results table."""
+    width = 54
+    print("\n" + "=" * width)
+    print("  SUMMARY")
+    print("=" * width)
+    print(f"  {'Method':<34} {'Duration':>10}")
+    print(f"  {'-'*34} {'-'*10}")
+    for label, duration in timings:
+        print(f"  {label:<34} {fmt_duration(duration):>10}")
+    print(f"  {'-'*34} {'-'*10}")
+    print(f"  {'TOTAL':<34} {fmt_duration(total_elapsed):>10}")
+    print("=" * width)
+    print(f"  Shared folders skipped:        {skipped_shared}")
     if dry_run:
-        print(f"Dry run complete. {len(folders)} folder(s) would be deleted.")
-        print("Run with --delete to actually remove them.")
+        print(f"  Mode:                          DRY RUN (no changes made)")
     else:
-        print(f"Done. Deleted: {deleted_count}  |  Errors: {error_count}")
-        if error_count:
-            print("Note: Errors are often caused by insufficient permissions on shared folders.")
-
+        print(f"  Folders deleted:               {total_deleted}")
+        print(f"  Errors:                        {total_errors}")
+    print("=" * width + "\n")
 
 def main():
     parser = argparse.ArgumentParser(description="Delete empty folders from Google Drive.")
@@ -153,26 +206,59 @@ def main():
     )
     args = parser.parse_args()
 
-    service = authenticate()
+    total_start = time.time()
+    timings = []
+    total_deleted = 0
+    total_errors = 0
+    total_skipped_shared = 0
+
+    # --- authenticate ---
+    t = time.time()
+    service, my_email = authenticate()
+    timings.append(("authenticate()", time.time() - t))
 
     pass_number = 1
     while True:
-        print(f"{'=' * 50}")
+        print(f"\n{'=' * 54}")
         if args.deep:
-            print(f"Pass {pass_number}")
-        print(f"{'=' * 50}")
+            print(f"  Pass {pass_number}")
+        print(f"{'=' * 54}\n")
 
-        folders = get_all_folders(service)
-        empty = find_empty_folders(service, folders)
+        # --- get_all_folders ---
+        t = time.time()
+        owned_folders, skipped_shared = get_all_folders(service, my_email)
+        label = f"get_all_folders() [pass {pass_number}]" if args.deep else "get_all_folders()"
+        elapsed = time.time() - t
+        timings.append((label, elapsed))
+        print(f"  ⏱  {fmt_duration(elapsed)}")
+        total_skipped_shared += skipped_shared
 
-        delete_folders(service, empty, dry_run=not args.delete)
+        # --- find_empty_folders ---
+        t = time.time()
+        empty = find_empty_folders(service, owned_folders)
+        label = f"find_empty_folders() [pass {pass_number}]" if args.deep else "find_empty_folders()"
+        elapsed = time.time() - t
+        timings.append((label, elapsed))
+        print(f"  ⏱  {fmt_duration(elapsed)}")
 
-        # In dry-run mode or non-deep mode, always stop after one pass
+        # --- delete_folders ---
+        t = time.time()
+        deleted, errors = delete_folders(service, empty, dry_run=not args.delete)
+        label = f"delete_folders() [pass {pass_number}]" if args.deep else "delete_folders()"
+        elapsed = time.time() - t
+        timings.append((label, elapsed))
+        print(f"  ⏱  {fmt_duration(elapsed)}")
+        total_deleted += deleted
+        total_errors += errors
+
         if not args.delete or not args.deep or not empty:
             break
 
         pass_number += 1
-        print("\nRe-scanning for newly emptied folders...\n")
+        print("\nRe-scanning for newly emptied folders...")
+
+    total_elapsed = time.time() - total_start
+    print_summary(timings, total_elapsed, total_skipped_shared, total_deleted, total_errors, dry_run=not args.delete)
 
 
 if __name__ == "__main__":
