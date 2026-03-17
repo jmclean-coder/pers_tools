@@ -27,6 +27,7 @@ import argparse
 import os
 import sys
 import time
+from datetime import datetime
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -57,6 +58,18 @@ def fmt_bytes(num_bytes):
         num_bytes /= 1024
     return f"{num_bytes:.2f} PB"
 
+def timestamp():
+    """Return current time as a formatted string."""
+    return datetime.now().strftime("%Y-%m-%d_%H:%M:%S")
+
+def print_rule(width=56):
+    """Print a horizontal rule line."""
+    print("=" * width)
+
+# ─────────────────────────────────────────────
+# Auth
+# ─────────────────────────────────────────────
+
 def authenticate():
     """Authenticate and return a (Google Drive service object, my_email) tuple."""
     creds = None
@@ -86,6 +99,9 @@ def authenticate():
 
     return service, my_email
 
+# ─────────────────────────────────────────────
+# Drive helpers
+# ─────────────────────────────────────────────
 
 def get_all_folders(service, my_email):
     """
