@@ -18,6 +18,9 @@ Usage:
 
   Also delete folders nested inside other empty folders:
     python delete_empty_folders.py --delete --deep
+
+Safety:
+  Folders shared with you (where you are NOT the owner) are always skipped.
 """
 
 import argparse
@@ -30,7 +33,6 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from pyparsing import empty
 
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 CREDENTIALS_FILE = "credentials.json"
