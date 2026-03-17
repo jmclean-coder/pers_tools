@@ -103,14 +103,13 @@ def authenticate():
 # Drive helpers
 # ─────────────────────────────────────────────
 
-def get_all_folders(service, my_email):
+def get_owned_folders(service, my_email):
     """
     Fetch all non-trashed folders and split into owned vs shared.
     Returns (owned_folders, skipped_count).
     """
-    print("Fetching all folders...")
-    folders = []
-    page_token = None
+    print("Fetching owned folders...")
+    folders, page_token = [], None
 
     while True:
         response = service.files().list(
@@ -124,11 +123,10 @@ def get_all_folders(service, my_email):
         page_token = response.get("nextPageToken")
         if not page_token:
             break
-    owned = []
-    skipped_count = 0
+    owned, skipped_count = [], 0
     for folder in folders:
-        owners = [o.get("emailAddress", "") for o in folder.get("owners", [])]
-        if my_email in owners:
+        owners_emails = [o.get("emailAddress", "") for o in folder.get("owners", [])]
+        if my_email in owners_emails:
             owned.append(folder)
         else:
             skipped_count += 1
@@ -139,7 +137,7 @@ def get_all_folders(service, my_email):
     return owned, skipped_count
 
 
-def is_empty(service, folder_id):
+def is_empty_folder(service, folder_id):
     """Return True if the folder has no children (files or subfolders)."""
     response = service.files().list(
         q=f"'{folder_id}' in parents and trashed=false",
@@ -157,7 +155,7 @@ def find_empty_folders(service, folders):
 
     for i, folder in enumerate(folders, 1):
         print(f"  [{i}/{total}] {folder['name'][:65]:<65}", end="\r")
-        if is_empty(service, folder["id"]):
+        if is_empty_folder(service, folder["id"]):
             empty.append(folder)
     print()  # newline after progress line
     print(f"  Empty owned folders found: {len(empty)}")
