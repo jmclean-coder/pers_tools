@@ -161,6 +161,36 @@ def find_empty_folders(service, folders):
     print(f"  Empty owned folders found: {len(empty)}")
     return empty
 
+def build_folder_path(service, folder, path_cache):
+    """
+    Recursively build the full Drive path for a folder.
+    Results are cached in path_cache to avoid redundant API calls.
+    """
+    fid = folder["id"]
+    if fid in path_cache:
+        return path_cache[fid]
+
+    parents = folder.get("parents", [])
+    if not parents:
+        path_cache[fid] = folder["name"]
+        return folder["name"]
+
+    parent_id = parents[0]
+    if parent_id in path_cache:
+        parent_path = path_cache[parent_id]
+    else:
+        try:
+            parent = service.files().get(
+                fileId=parent_id, fields="id, name, parents"
+            ).execute()
+            parent_path = build_folder_path(service, parent, path_cache)
+        except HttpError:
+            parent_path = "?"
+
+    full_path = f"{parent_path}/{folder['name']}"
+    path_cache[fid] = full_path
+    return full_path
+
 def delete_folders(service, folders, dry_run=True):
     """Delete (or preview) a list of empty owned folders."""
     if not folders:
